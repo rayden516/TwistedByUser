@@ -1,6 +1,3 @@
--- Storm Tracker | Twisted (Roblox) | Matcha
--- Based on rayden516's Twisted script. Menu: gamesense_lib by Interception-m.
-
 if _G.StormTrackerCleanup then pcall(_G.StormTrackerCleanup) end
 
 local LIB_URL = "https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/0de12287161e65aca196a5950d2be2d30e013cc5/gamesense_lib.lua"
