@@ -1,3 +1,6 @@
+-- Storm Tracker | Twisted (Roblox) | Matcha
+-- Based on rayden516's Twisted script. Menu: gamesense_lib by Interception-m.
+
 if _G.StormTrackerCleanup then pcall(_G.StormTrackerCleanup) end
 
 local LIB_URL = "https://raw.githubusercontent.com/Interception-m/Matcha-UI-Shit/0de12287161e65aca196a5950d2be2d30e013cc5/gamesense_lib.lua"
@@ -1431,7 +1434,7 @@ local function goToTornado()
     local off = fieldRadius(nearest.part.Size, (stormWinds(nearest.model))) + ui.tweenStop:Get()
     if h == 0 then dx, h = 1, 1 end
     say(string.format("Heading to the tornado (%.0f m)", bestDist * STUD_M))
-    startTween(Vector3.new(best.X + dx / h * off, best.Y, best.Z + dz / h * off), false)
+    startTween(Vector3.new(best.X + dx / h * off, me.Y, best.Z + dz / h * off), false)
 end
 
 local function myProbesSorted(me)
