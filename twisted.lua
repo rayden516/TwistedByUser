@@ -305,7 +305,7 @@ local mathOk, mathErr = pcall(function()
     assert(pickTarget({ { key = 1, dist = 900 }, { key = 2, dist = 100 } }, nil, false).key == 2, "target")
 end)
 
-local log = { lines = {}, saved = true, at = 0, build = "2026-12-07g" }
+local log = { lines = {}, saved = true, at = 0, build = "2026-12-07i" }
 
 function log.add(text)
     local lines = log.lines
@@ -355,7 +355,15 @@ local avatar = { frame = 0 }
 
 local function character()
     local hrp = avatar.hrp
-    if hrp and (avatar.checked == avatar.frame or hrp.Parent) then
+    if hrp and avatar.checked ~= avatar.frame then
+        local model = hrp.Parent
+        if model and model == LocalPlayer.Character then
+            avatar.hum = avatar.hum or model:FindFirstChild("Humanoid")
+        else
+            hrp = nil
+        end
+    end
+    if hrp then
         avatar.checked = avatar.frame
         return hrp, avatar.hum
     end
@@ -406,7 +414,7 @@ local HITCH_RANGE = 8
 local TOW_TURN = 1.5
 
 local function findChassis()
-    if car.part and car.part.Parent then return car.part end
+    if car.part and car.part.Parent and os.clock() < car.fresh then return car.part end
     car.part, car.prim, car.others, car.trailers, car.hooks, car.rolling = nil, nil, 0, {}, {}, {}
     if car.retry and os.clock() < car.retry then return nil end
     car.retry = os.clock() + 0.5
@@ -459,7 +467,7 @@ local function findChassis()
             end
         end
     end
-    car.part, car.others, car.hooks = main, #order - 1, hooks
+    car.part, car.others, car.hooks, car.fresh = main, #order - 1, hooks, os.clock() + 5
     for _, hitch in ipairs(hitches) do
         local trailer = chassisOwning(hitch)
         if trailer and trailer.Address ~= main.Address then
@@ -991,15 +999,8 @@ local function updateData(now)
     end
 
     car.at = (S.car or S.radar) and partPos(car.part) or nil
-    car.caption = S.car and car.at and string.format("YOUR CAR %.0f m", (car.at - me).Magnitude * STUD_M)
-    local prim = S.hud and carPrim()
-    if prim then
-        local vx, _, vz = readVec(prim + O.vel)
-        local speed = len2(vx, vz)
-        car.speed = string.format("%.0f studs/s | %.0f mph", speed, speed * STUD_MPH)
-    else
-        car.speed = nil
-    end
+    car.near = car.at and (car.at - me).Magnitude < 15
+    car.caption = S.car and car.at and not car.near and string.format("YOUR CAR %.0f m", (car.at - me).Magnitude * STUD_M)
 
     danger.text = nil
     if S.warn and threat and threat <= 60 then
@@ -1021,6 +1022,15 @@ local function updateData(now)
     for key, e in pairs(tornadoes) do
         e.tag = key == hunt and "[HUNTING]" or lock and lock.e == e and "[SPOT]" or nil
     end
+    car.speed = nil
+    local prim = S.hud and carPrim()
+    if prim then
+        local vx, _, vz = readVec(prim + O.vel)
+        if type(vx) == "number" and type(vz) == "number" then
+            local speed = len2(vx, vz)
+            car.speed = string.format("%.0f studs/s | %.0f mph", speed, speed * STUD_MPH)
+        end
+    end
 end
 
 local view = {}
@@ -1033,15 +1043,13 @@ end
 local function readView()
     local now = os.clock()
     if not view.cam or now - (view.checked or -1) >= 0.5 then
-        view.checked, view.cam, view.k = now, workspace.CurrentCamera, nil
-        local cam = view.cam
-        if cam then
-            local vp = cam.ViewportSize
-            local half = math.tan(math.rad(cam.FieldOfView) * 0.5)
-            if half > 0 and vp.Y > 0 then view.w, view.h, view.k = vp.X, vp.Y, vp.Y * 0.5 / half end
-        end
+        view.checked, view.cam = now, workspace.CurrentCamera
+        local vp = view.cam and view.cam.ViewportSize
+        view.w, view.h = vp and vp.X, vp and vp.Y
     end
     local cam = view.cam
+    local half = cam and view.h and view.h > 0 and math.tan(math.rad(cam.FieldOfView) * 0.5)
+    view.k = half and half > 0 and view.h * 0.5 / half or nil
     if not (cam and view.k) then return false end
     local cf = cam.CFrame
     local pos, look = cam.Position, cf.LookVector
@@ -1235,7 +1243,7 @@ local function drawRadar(origin)
     end
 
     local carAt = car.at
-    if carAt and len2(carAt.X - origin.X, carAt.Z - origin.Z) > 15 then
+    if carAt and not car.near and len2(carAt.X - origin.X, carAt.Z - origin.Z) > 15 then
         place(radar.car, carAt, S.carColor, 3)
     else
         set(radar.car, "Visible", false)
@@ -1273,7 +1281,7 @@ local function renderEsp(dt)
     local now = os.clock()
 
     for _, e in pairs(tornadoes) do
-        local ahead = e.pos and now - e.posAt
+        local ahead = e.pos and math.min(now - e.posAt, 0.5)
         local p = ahead and e.pos + Vector3.new(e.vx * ahead, 0, e.vz * ahead)
         if S.esp and p and e.dist and e.dist <= S.range then
             local last = e.smooth
@@ -1330,7 +1338,6 @@ local function renderEsp(dt)
     end
 
     local carAt = S.car and car.caption and car.at
-    if carAt and feet and (carAt - feet).Magnitude < 15 then carAt = nil end
     local cs = carAt and w2s(carAt)
     if cs then
         put(extra.car, cs.X, cs.Y, car.caption, S.carColor)
@@ -1435,7 +1442,7 @@ end
 
 local function charBoost(dt, hrp)
     local prim = readPrim(hrp)
-    local cam = view.cam or workspace.CurrentCamera
+    local cam = workspace.CurrentCamera
     if not prim or not cam then return end
     local camPos, p = cam.Position, hrp.Position
     local lx, lz = p.X - camPos.X, p.Z - camPos.Z
@@ -1464,6 +1471,34 @@ local function held(bind)
 end
 
 local flight = { on = false }
+
+function flight.phase()
+    if flight.ghosts or flight.solidOnly then return end
+    local model = child(workspace, "player_related", "cars", myUserId)
+    if not model then return end
+    local parts = {}
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") and d.CanCollide then
+            d.CanCollide = false
+            if #parts == 0 and d.CanCollide then
+                flight.solidOnly = true
+                log.add("Car fly couldn't turn off the car's collision, so the takeoff keeps it on")
+                return
+            end
+            parts[#parts + 1] = d
+        end
+    end
+    flight.ghosts = #parts > 0 and parts or nil
+end
+
+function flight.solid()
+    local parts = flight.ghosts
+    if not parts then return end
+    flight.ghosts = nil
+    for _, part in ipairs(parts) do
+        if part.Parent then part.CanCollide = true end
+    end
+end
 
 local SEAT_RANGE = 25
 
@@ -1502,7 +1537,7 @@ end
 
 local function carFly(dt)
     local prim, chassis = carPrim()
-    local cam = view.cam or workspace.CurrentCamera
+    local cam = workspace.CurrentCamera
     if not prim or not cam then flight.v = nil return end
     if not seated(chassis) then
         flight.v = nil
@@ -1790,6 +1825,7 @@ local function stepPilot(dt)
 end
 
 local function coast(dt)
+    flight.solid()
     if pilot.goal then stepPilot(dt) elseif flight.landing then stepLanding(dt) end
 end
 
@@ -1824,6 +1860,7 @@ local function runMovement(dt)
         if fly then
             local _, chassis = carPrim()
             flight.rise = chassis and { y = chassis.Position.Y, at = os.clock() }
+            if flight.rise and seated(chassis) then flight.phase() end
         end
         say(fly and "Car fly on" or "Car fly off")
         if not fly and not freeze then startLanding() end
@@ -1855,6 +1892,13 @@ local function runMovement(dt)
     elseif flight.landing then
         stepLanding(dt)
     end
+    if flight.ghosts then
+        local _, chassis = carPrim()
+        local rise = flight.rise
+        if not (rise and chassis and os.clock() - rise.at <= 1 and chassis.Position.Y > rise.y - 1 and seated(chassis)) then
+            flight.solid()
+        end
+    end
 
     if O then
         local flyingNow = fly or flight.landing ~= nil or pilot.goal ~= nil
@@ -1868,12 +1912,12 @@ local function runMovement(dt)
     prev.tween = want
 end
 
-local alive, conns, lastErr = true, {}, nil
+local alive, conns, lastErr = true, {}, {}
 
 local function guard(tag, fn, arg)
     local ok, err = pcall(fn, arg)
-    if not ok and err ~= lastErr then
-        lastErr = err
+    if not ok and err ~= lastErr[tag] then
+        lastErr[tag] = err
         print("[Storm Tracker] " .. tag .. ": " .. tostring(err))
         log.add(tag .. " error: " .. tostring(err))
     end
@@ -2204,6 +2248,7 @@ cleanup = function()
     for _, c in ipairs(conns) do c:Disconnect() end
     pcall(stopTween)
     pcall(stopFly)
+    pcall(flight.solid)
     carHold, charHold = nil, nil
     for _, e in pairs(tornadoes) do drop(e) end
     for _, e in pairs(probes) do drop(e) end
@@ -2238,7 +2283,7 @@ conns[1] = RunService.RenderStepped:Connect(function()
 end)
 
 conns[2] = RunService.Heartbeat:Connect(function()
-    if alive and carHold and ui.soft:Get() and isrbxactive() then
+    if alive and carHold and carHold.part.Parent and ui.soft:Get() and isrbxactive() then
         local vx, vy, vz = holdPull()
         move(carHold.prim, carHold.part, vx, vy, vz, 0, 0, 0)
     end
