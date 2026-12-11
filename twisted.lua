@@ -6,7 +6,7 @@ local loaded, Library = pcall(function()
     return _G.Library
 end)
 if not loaded or type(Library) ~= "table" then
-    warn("[Storm Tracker] Couldn't load the UI library: " .. tostring(Library))
+    warn("[Storm Tracker] couldnt load the ui lib: " .. tostring(Library))
     return
 end
 
@@ -26,7 +26,7 @@ for i = 0, RING do CIRCLE[i] = { math.cos(i / RING * math.pi * 2), math.sin(i / 
 local FONT = (Drawing.Fonts and Drawing.Fonts.System) or 2
 local WHITE = Color3.new(1, 1, 1)
 local RED = Color3.new(1, 0.15, 0.15)
-local PROBE_TEXT = { over = "tornado is on it", wait = "hit - wait for the wind to pass", collect = "HIT - safe to pick up", winds = "in the wind" }
+local PROBE_TEXT = { over = "tornado is on it", wait = "got hit wait for the wind to pass", collect = "HIT safe to pick it up", winds = "in the wind" }
 local PROBE_COLOR = {
     over = RED, incoming = Color3.new(1, 1, 0), wait = Color3.new(1, 0.6, 0), winds = Color3.new(1, 0.6, 0),
     collect = Color3.new(0.3, 1, 0.3), miss = Color3.new(0.8, 0.8, 0.8),
@@ -36,26 +36,33 @@ local O, pendingOffsets, offsetsVersion
 local offsetsState = "unavailable"
 do
     local ok, data = pcall(function()
-        return Http:JSONDecode(game:HttpGet("https://offsets.imtheo.lol/offsets.json"))
+        return Http:JSONDecode(game:HttpGet("https://vacapi.blockyai.codes/offsets.json"))
     end)
     local t = ok and type(data) == "table" and data.Offsets
     local want = {
         prim = { "BasePart", "Primitive" }, rot = { "Primitive", "Rotation" }, pos = { "Primitive", "Position" },
-        vel = { "Primitive", "AssemblyLinearVelocity" }, ang = { "Primitive", "AssemblyAngularVelocity" },
-        world = { "Workspace", "World" }, grav = { "World", "Gravity" },
+        vel = { "Primitive", "AssemblyLinearVelocity" }, ang = { "BasePart", "AssemblyAngularVelocity" },
     }
-    local got, complete = {}, type(t) == "table"
+    local last = { prim = 0x178, rot = 0xb0, pos = 0xd4, vel = 0xe0, ang = 0xec, world = 0x408, grav = 0x210, stale = true }
+    local got, complete = { world = last.world, grav = last.grav }, type(t) == "table"
     for key, path in pairs(want) do
-        local v = complete and t[path[1]] and t[path[1]][path[2]]
-        if type(v) == "number" then got[key] = v else complete = false end
+        local v = complete and type(t[path[1]]) == "table" and tonumber(t[path[1]][path[2]])
+        if v then got[key] = v else complete = false end
     end
-    if complete then
-        pendingOffsets, offsetsState = got, "not checked yet"
-        offsetsVersion = tostring(data["Roblox Version"])
-        print("[Storm Tracker] Offsets loaded for " .. offsetsVersion .. ". They're checked against your game before anything is written.")
+    local running = type(getrbxversion) == "function" and getrbxversion()
+    if not complete then
+        got = last
+        offsetsVersion = "version-a6be0dc9d0dd480e (last offsets that worked)"
+        warn("[Storm Tracker] couldnt get offsets from the site so its using the last ones that worked they get checked on ur game before anything gets written")
+    elseif type(running) == "string" and running ~= data.roblox_version and running ~= data.version then
+        got.stale = true
+        offsetsVersion = tostring(data.version) .. " (older than ur roblox " .. running .. ")"
+        warn("[Storm Tracker] the offsets site doesnt have ur roblox version yet so its trying the newest ones it has they get checked on ur game before anything gets written")
     else
-        warn("[Storm Tracker] Couldn't load offsets. Movement tools are off, the ESP still works.")
+        offsetsVersion = tostring(data.version)
+        print("[Storm Tracker] offsets loaded for " .. offsetsVersion .. " checking them on ur game before anything gets written")
     end
+    pendingOffsets, offsetsState = got, "not checked yet"
 end
 
 local function len2(x, z) return math.sqrt(x * x + z * z) end
@@ -305,7 +312,7 @@ local mathOk, mathErr = pcall(function()
     assert(pickTarget({ { key = 1, dist = 900 }, { key = 2, dist = 100 } }, nil, false).key == 2, "target")
 end)
 
-local log = { lines = {}, saved = true, at = 0, build = "2026-12-07i" }
+local log = { lines = {}, saved = true, at = 0, build = "2026-12-10c" }
 
 function log.add(text)
     local lines = log.lines
@@ -323,8 +330,8 @@ function log.save(force)
 end
 
 if not mathOk then
-    warn("[Storm Tracker] Math self-test failed, predictions are off: " .. tostring(mathErr))
-    log.add("math self-test failed: " .. tostring(mathErr))
+    warn("[Storm Tracker] math self test failed predictions are off: " .. tostring(mathErr))
+    log.add("math self test failed: " .. tostring(mathErr))
 end
 
 local function say(message, delay, position)
@@ -555,11 +562,23 @@ local function readGravity()
 end
 
 local function positionThrough(offsets, part)
-    local ok, x, y, z = pcall(function()
-        return readVec(memory_read("uintptr_t", part.Address + offsets.prim) + offsets.pos)
+    local ok, x, y, z, solid = pcall(function()
+        local base = memory_read("uintptr_t", part.Address + offsets.prim)
+        local px, py, pz = readVec(base + offsets.pos)
+        if not offsets.stale then return px, py, pz, true end
+        local m = {}
+        for i = 0, 8 do m[i] = memory_read("float", base + offsets.rot + i * 4) end
+        local function near(i, j, want)
+            return math.abs(m[i] * m[j] + m[i + 1] * m[j + 1] + m[i + 2] * m[j + 2] - want) < 0.02
+        end
+        local vx, vy, vz = readVec(base + offsets.vel)
+        local v = part.AssemblyLinearVelocity
+        return px, py, pz, v ~= nil and near(0, 0, 1) and near(3, 3, 1) and near(6, 6, 1)
+            and near(0, 3, 0) and near(0, 6, 0) and near(3, 6, 0)
+            and (vx - v.X) ^ 2 + (vy - v.Y) ^ 2 + (vz - v.Z) ^ 2 < 1
     end)
     local p = part.Position
-    return ok and type(x) == "number" and (x - p.X) ^ 2 + (y - p.Y) ^ 2 + (z - p.Z) ^ 2 < 25, x, y, z
+    return ok and solid and type(x) == "number" and (x - p.X) ^ 2 + (y - p.Y) ^ 2 + (z - p.Z) ^ 2 < 25, x, y, z
 end
 
 local offsetMisses = 0
@@ -570,16 +589,17 @@ local function verifyOffsets()
     if not ((hrp and positionThrough(pendingOffsets, hrp)) or (chassis and positionThrough(pendingOffsets, chassis))) then
         offsetMisses = offsetMisses + 1
         if offsetMisses >= 120 then
-            offsetsState = "failed, movement tools disabled"
-            say("Offsets don't match your game version. Movement tools are off.", 10)
+            offsetsState = "failed movement stuff is off"
+            say("offsets dont match ur game version so movement stuff is off", 10)
         end
         return
     end
     O, offsetsState = pendingOffsets, "verified"
     log.add("offsets verified for " .. tostring(offsetsVersion))
     local ok, real = pcall(function() return workspace.Gravity end)
+    local expected = ok and type(real) == "number" and real > 0 and real or 196.2
     local g = readGravity()
-    if ok and type(real) == "number" and real > 0 and not (g and math.abs(g - real) < 0.5) then
+    if not (g and math.abs(g - expected) < 0.5) then
         gravityRejected = true
     end
 end
@@ -708,7 +728,7 @@ local function scanTornadoes()
                     e.part, e.model = scan, storm
                 else
                     tornadoes[key] = newTornado(scan, storm)
-                    print("[Storm Tracker] New tornado: " .. storm.Name)
+                    print("[Storm Tracker] new tornado: " .. storm.Name)
                 end
             end
         end
@@ -776,8 +796,8 @@ local function warnIfClose(e)
     if S.warn and e.arrival and e.arrival <= S.warnTime then
         if not e.warned then
             e.warned = true
-            say(e.arrival == 0 and "You're inside the wind field - stay in your car"
-                or string.format("The wind will reach you in %.0f s", e.arrival), 5, "Middle")
+            say(e.arrival == 0 and "ur inside the wind field stay in ur car"
+                or string.format("wind gets to u in %.0f s", e.arrival), 5, "Middle")
         end
     elseif not e.arrival or e.arrival > S.warnTime * 1.5 then
         e.warned = false
@@ -835,16 +855,16 @@ local function monitorProbe(e, p)
     local kind = probeStatus(hit, winds, miss, e.wasHit)
     local note = PROBE_TEXT[kind]
     if kind == "incoming" then
-        note = string.format("tornado reaches it in %.0f s", hit)
+        note = string.format("tornado gets to it in %.0f s", hit)
         if hit <= S.warnTime and not e.saidIn then
             e.saidIn = true
-            say("Probe: " .. note, 5)
+            say("probe: " .. note, 5)
         end
     elseif kind == "miss" then
         note = string.format("tornado passes %.0f m away in %.0f s", miss * STUD_M, missT)
     elseif kind == "collect" and not e.saidOk then
         e.saidOk = true
-        say("Probe: the tornado went over it - safe to pick up", 6)
+        say("probe: tornado went over it safe to pick it up", 6)
     end
     if kind ~= "incoming" and kind ~= "over" and kind ~= "miss" then e.saidIn = nil end
     if kind == "incoming" or kind == "over" then e.saidOk = nil end
@@ -878,14 +898,14 @@ local function updateSpot(me, now)
             if not (route or atSpot) then
                 lockSpot(lock.e, pos, now, from)
                 pilot.goal = Vector3.new(pos.X, pilot.goal.Y, pos.Z)
-                say(state == "late" and "Autopilot: not enough time, moved the spot" or "Autopilot: the tornado changed path, moved the spot")
+                say(state == "late" and "autopilot: not enough time moved the spot" or "autopilot: tornado changed path moved the spot")
             end
         end
         return
     end
     if hunt and not tornadoes[hunt] then
         hunt = nil
-        say("Your marked tornado is gone")
+        say("ur marked tornado is gone")
     end
     if not (S.spot and mathOk) then lock = nil return end
     if lock and lock.strongest ~= S.strongest then lock, spotTarget = nil, nil end
@@ -900,8 +920,8 @@ local function updateSpot(me, now)
             state, winds = checkSpot(me, S.drive, S.lead)
             if state ~= "go" and state ~= "on" then
                 if now - lock.since >= 3 then
-                    why = state == "missed" and "the tornado changed course"
-                        or state == "late" and "not enough time to reach the old one" or nil
+                    why = state == "missed" and "tornado changed course"
+                        or state == "late" and "not enough time to get to the old one" or nil
                     closer = lock.d - len2(lock.pos.X - me.X, lock.pos.Z - me.Z) > 50
                 end
                 lock = nil
@@ -912,11 +932,11 @@ local function updateSpot(me, now)
         lockSpot(spotTarget, spotFor(spotTarget, me, S.drive, S.lead + SPOT_SLACK), now, me)
         if why and (not lock or closer and now - (spot.told or -1e9) >= 20) then
             spot.told = now
-            say((lock and "Probe spot moved: " or "Probe spot lost: ") .. why)
+            say((lock and "probe spot moved: " or "probe spot lost: ") .. why)
         end
         if not lock then
             if hunt and spotTarget and spotTarget.moving then
-                spot.place, spot.safe = "CAN'T GET AHEAD OF YOUR TORNADO", false
+                spot.place, spot.safe = "CANT GET AHEAD OF UR TORNADO", false
             end
             return
         end
@@ -931,13 +951,13 @@ local function updateSpot(me, now)
         lock.arrived = true
         local _, soonest = outlook(threatsAround(lock.pos.X, lock.pos.Z), S.reach)
         spot.safe = not soonest or soonest >= S.lead
-        spot.place = not spot.safe and "TOO LATE TO PLACE - STAY IN YOUR CAR"
-            or "PLACE NOW" .. (soonest and string.format(" - %.0f s until the wind arrives", soonest) or "")
+        spot.place = not spot.safe and "TOO LATE TO PLACE STAY IN UR CAR"
+            or "PLACE NOW" .. (soonest and string.format(" | %.0f s till the wind gets here", soonest) or "")
         spot.text = "ON THE SPOT"
         return
     end
     spot.text = string.format("PROBE SPOT %.0f m%s | %s mph", (lock.pos - me).Magnitude * STUD_M,
-        winds and string.format(" | wind arrives in %.0f s", winds) or "",
+        winds and string.format(" | wind gets here in %.0f s", winds) or "",
         e.winds and string.format("%.0f", e.winds) or "?")
     if route then spot.text = spot.text .. " | ROUTE CROSSES THE WIND" end
     if atSpot then spot.text = spot.text .. " | WIND AT THE SPOT" end
@@ -966,7 +986,7 @@ local function updateData(now)
             local winds = e.winds
             if not winds and not e.reported then
                 e.reported = true
-                print("[Storm Tracker] No wind data for " .. e.model.Name .. ". Use CONFIG > List tornadoes to see what it has.")
+                print("[Storm Tracker] no wind data for " .. e.model.Name .. " use CONFIG > List tornadoes to see what it has")
             end
             e.field = fieldRadius(e.size, winds)
             e.pos, e.posAt = p, now
@@ -1005,7 +1025,7 @@ local function updateData(now)
     danger.text = nil
     if S.warn and threat and threat <= 60 then
         danger.inside = threat == 0
-        danger.text = danger.inside and "IN THE WIND FIELD - STAY IN YOUR CAR"
+        danger.text = danger.inside and "IN THE WIND FIELD STAY IN UR CAR"
             or string.format("WIND HITS YOU IN %.0f s", threat)
     end
 
@@ -1482,7 +1502,7 @@ function flight.phase()
             d.CanCollide = false
             if #parts == 0 and d.CanCollide then
                 flight.solidOnly = true
-                log.add("Car fly couldn't turn off the car's collision, so the takeoff keeps it on")
+                log.add("car fly couldnt turn off the car collision so the takeoff keeps it on")
                 return
             end
             parts[#parts + 1] = d
@@ -1509,8 +1529,8 @@ end
 
 local function strayText(chassis)
     local hrp = character()
-    if not hrp then return "your character isn't loaded" end
-    return string.format("you are %.0f studs from the chassis (the limit is %d)",
+    if not hrp then return "ur character isnt loaded" end
+    return string.format("ur %.0f studs from the chassis (max is %d)",
         (hrp.Position - chassis.Position).Magnitude, SEAT_RANGE)
 end
 
@@ -1541,7 +1561,7 @@ local function carFly(dt)
     if not prim or not cam then flight.v = nil return end
     if not seated(chassis) then
         flight.v = nil
-        paused("Car fly paused", chassis)
+        paused("car fly paused", chassis)
         return
     end
     local cf = cam.CFrame
@@ -1568,7 +1588,7 @@ local function stepLanding(dt)
     local prim, chassis = carPrim()
     if not prim or now - land.started > 30 then flight.landing = nil return end
     if not seated(chassis) then
-        paused("Soft landing stopped", chassis)
+        paused("soft landing stopped", chassis)
         flight.landing = nil
         return
     end
@@ -1653,10 +1673,10 @@ end
 
 local function startTween(target, isProbe)
     verifyOffsets()
-    if not O then say("Movement tools aren't available (no offsets)") return end
+    if not O then say("movement stuff isnt available (no offsets)") return end
     stopTween()
     local hrp, hum = character()
-    if not hrp then say("Your character hasn't loaded yet") return end
+    if not hrp then say("ur character hasnt loaded yet") return end
     tween.active = true
     tween.gen = tween.gen + 1
     local gen = tween.gen
@@ -1676,7 +1696,7 @@ local function startTween(target, isProbe)
             if h < arrive then
                 local prim = isProbe and readPrim(rp)
                 if prim then writeVec(prim + O.pos, target.X, target.Y, target.Z) end
-                say("Arrived", 2)
+                say("arrived", 2)
                 break
             end
             local speed = ui.tweenSpeed:Get()
@@ -1690,21 +1710,21 @@ local function startTween(target, isProbe)
 end
 
 local function goToTornado()
-    if tween.active then stopTween() say("Canceled", 2) return end
+    if tween.active then stopTween() say("canceled", 2) return end
     local hrp = character()
-    if not hrp then say("Your character hasn't loaded yet") return end
+    if not hrp then say("ur character hasnt loaded yet") return end
     scanTornadoes()
     local me, best, bestDist, nearest = hrp.Position, nil, math.huge, nil
     for _, e in pairs(tornadoes) do
         local p = partPos(e.part)
         if p and (me - p).Magnitude < bestDist then best, bestDist, nearest = p, (me - p).Magnitude, e end
     end
-    if not best then say("No tornado found") return end
+    if not best then say("no tornado found") return end
     local dx, dz = me.X - best.X, me.Z - best.Z
     local h = len2(dx, dz)
     local off = fieldRadius(nearest.part.Size, (stormWinds(nearest.model))) + ui.tweenStop:Get()
     if h == 0 then dx, h = 1, 1 end
-    say(string.format("Heading to the tornado (%.0f m)", bestDist * STUD_M))
+    say(string.format("heading to the tornado (%.0f m)", bestDist * STUD_M))
     startTween(Vector3.new(best.X + dx / h * off, me.Y, best.Z + dz / h * off), false)
 end
 
@@ -1720,13 +1740,13 @@ local function myProbesSorted(me)
 end
 
 local function goToProbe(rank)
-    if tween.active then stopTween() say("Canceled", 2) return end
+    if tween.active then stopTween() say("canceled", 2) return end
     local hrp = character()
-    if not hrp then say("Your character hasn't loaded yet") return end
+    if not hrp then say("ur character hasnt loaded yet") return end
     local list = myProbesSorted(hrp.Position)
-    if #list == 0 then say("You don't have any probes out") return end
+    if #list == 0 then say("u dont have any probes out") return end
     local item = list[math.min(rank, #list)]
-    say(string.format("Heading to probe #%d (%.0f m)", math.min(rank, #list), item.dist * STUD_M))
+    say(string.format("heading to probe #%d (%.0f m)", math.min(rank, #list), item.dist * STUD_M))
     startTween(item.pos, true)
 end
 
@@ -1738,9 +1758,9 @@ local function stopPilot(message, land)
 end
 
 local function startPilot(kind)
-    if not (O and mathOk) then say("Autopilot isn't available (no offsets)") return end
+    if not (O and mathOk) then say("autopilot isnt available (no offsets)") return end
     local prim, chassis = carPrim()
-    if not prim or not seated(chassis) then say("Sit in your car first") return end
+    if not prim or not seated(chassis) then say("sit in ur car first") return end
     local from = chassis.Position
     local speed = ui.flySpeed:Get() / STUD_MPH
     local cruise = ui.cruise:Get()
@@ -1748,16 +1768,16 @@ local function startPilot(kind)
     local goal
     if kind == "spot" then
         local e = chooseTarget()
-        if not e then say("No tornado to fly to") return end
+        if not e then say("no tornado to fly to") return end
         local state = lock and lock.e == e and tracked(e) and checkSpot(from, speed, lead)
         if state ~= "go" and state ~= "on" then
             local pos = spotFor(e, from, speed, lead + SPOT_SLACK)
-            if not pos then say("You can't get ahead of that tornado") return end
+            if not pos then say("u cant get ahead of that tornado") return end
             lockSpot(e, pos, os.clock(), from)
         end
         spotTarget = e
         local route, atSpot = riskAt(from, lock.pos, speed, lead, e)
-        if route or atSpot then say("Autopilot canceled: wind in the way") return end
+        if route or atSpot then say("autopilot cant go: wind in the way") return end
         goal, lock.since, lock.arrived = lock.pos, os.clock(), nil
     else
         local list = myProbesSorted(from)
@@ -1765,11 +1785,11 @@ local function startPilot(kind)
         for _, other in ipairs(list) do
             if probes[other.key] and probes[other.key].kind == "collect" then item = other break end
         end
-        if not item then say("You don't have any probes out") return end
+        if not item then say("u dont have any probes out") return end
         local sx, sz = item.pos.X - from.X, item.pos.Z - from.Z
         local d = len2(sx, sz)
         local route, atSpot = tripRisk(threatsAround(from.X, from.Z), sx, sz, d / speed, lead)
-        if route or atSpot then say("Autopilot canceled: wind in the way") return end
+        if route or atSpot then say("autopilot cant go: wind in the way") return end
         local short = d > 25 and (d - 25) / d or 0
         goal = Vector3.new(from.X + sx * short, item.pos.Y, from.Z + sz * short)
     end
@@ -1777,11 +1797,11 @@ local function startPilot(kind)
     flight.v, flight.landing = nil, nil
     pilot.goal, pilot.kind, pilot.started = goal, kind, os.clock()
     pilot.height = math.max(from.Y, goal.Y) + cruise
-    say(kind == "spot" and "Autopilot: flying to the probe spot" or "Autopilot: flying to your probe")
+    say(kind == "spot" and "autopilot: flying to the probe spot" or "autopilot: flying to ur probe")
 end
 
 local function togglePilot(kind)
-    if pilot.goal then stopPilot("Autopilot off", not flight.on) else startPilot(kind) end
+    if pilot.goal then stopPilot("autopilot off", not flight.on) else startPilot(kind) end
 end
 
 local function toggleHunt()
@@ -1799,25 +1819,25 @@ local function toggleHunt()
     if seen and seen ~= hunt then
         local e = tornadoes[seen]
         hunt, lock = seen, nil
-        say(string.format("Now hunting the tornado you're looking at (%s mph, %.0f m)",
+        say(string.format("now hunting the tornado ur looking at (%s mph %.0f m)",
             e.winds and string.format("%.0f", e.winds) or "?", e.dist * STUD_M), 4)
     elseif hunt then
         hunt, lock, spotTarget = nil, nil, nil
-        say("Mark removed. Back to the nearest tornado.", 4)
+        say("mark removed back to the nearest tornado", 4)
     else
-        say("Look at a tornado, then press the key again", 3)
+        say("look at a tornado then press the key again", 3)
     end
 end
 
 local function stepPilot(dt)
     local prim, chassis = carPrim()
-    if not prim then stopPilot("Autopilot off: your car wasn't found", false) return end
-    if not seated(chassis) then stopPilot("Autopilot off: " .. strayText(chassis), false) return end
-    if os.clock() - pilot.started > 600 then stopPilot("Autopilot off: it took too long", false) return end
+    if not prim then stopPilot("autopilot off: couldnt find ur car", false) return end
+    if not seated(chassis) then stopPilot("autopilot off: " .. strayText(chassis), false) return end
+    if os.clock() - pilot.started > 600 then stopPilot("autopilot off: took too long", false) return end
     local ex, ez = pilot.goal.X - chassis.Position.X, pilot.goal.Z - chassis.Position.Z
     if len2(ex, ez) < 10 then
         local manual = flight.on and isrbxactive()
-        stopPilot(manual and "Autopilot: arrived, you have control" or "Autopilot: landing", not manual)
+        stopPilot(manual and "autopilot: got there u have control" or "autopilot: landing", not manual)
         return
     end
     local tx, ty, tz = autoVelocity(ex, pilot.height - chassis.Position.Y, ez, ui.flySpeed:Get() / STUD_MPH)
@@ -1843,26 +1863,26 @@ local function runMovement(dt)
     holdCar(freeze)
     if freeze ~= prev.carFreeze then
         prev.carFreeze = freeze
-        say(freeze and "Car freeze on" or "Car freeze off")
+        say(freeze and "car freeze on" or "car freeze off")
     end
 
     local freezeChar = O ~= nil and enabled("cfreeze")
     holdChar(freezeChar, hrp)
     if freezeChar ~= prev.charFreeze then
         prev.charFreeze = freezeChar
-        say(freezeChar and "Character freeze on" or "Character freeze off")
+        say(freezeChar and "character freeze on" or "character freeze off")
     end
 
     local fly = O ~= nil and mathOk and not freeze and enabled("fly")
     if fly ~= flight.on then
-        stopPilot(fly and "Autopilot off: you have control" or "Autopilot off: landing", false)
+        stopPilot(fly and "autopilot off: u have control" or "autopilot off: landing", false)
         flight.on, flight.v, flight.landing, flight.rise = fly, nil, nil, nil
         if fly then
             local _, chassis = carPrim()
             flight.rise = chassis and { y = chassis.Position.Y, at = os.clock() }
             if flight.rise and seated(chassis) then flight.phase() end
         end
-        say(fly and "Car fly on" or "Car fly off")
+        say(fly and "car fly on" or "car fly off")
         if not fly and not freeze then startLanding() end
     end
 
@@ -1879,11 +1899,11 @@ local function runMovement(dt)
 
     if freeze then
         flight.landing = nil
-        stopPilot("Autopilot off", false)
+        stopPilot("autopilot off", false)
     end
     local driving = iskeypressed(0x57) or iskeypressed(0x41) or iskeypressed(0x53) or iskeypressed(0x44)
     if pilot.goal and driving and os.clock() - pilot.started > 0.4 then
-        stopPilot(fly and "Autopilot off: you have control" or "Autopilot off: landing", not fly)
+        stopPilot(fly and "autopilot off: u have control" or "autopilot off: landing", not fly)
     end
     if pilot.goal then
         stepPilot(dt)
@@ -2035,7 +2055,7 @@ local function buildMenu()
         ui.autoSpotKey = H:Label({ Message = "Fly to probe spot" }):Keybind({ Flag = "st_autoSpot", Mode = "On hotkey", Default = 0x50 })
         ui.autoProbeKey = H:Label({ Message = "Fly to my probe" }):Keybind({ Flag = "st_autoProbe", Mode = "On hotkey", Default = 0x4A })
         Slide(H, "cruise", "Cruise height", 30, 600, 150, "st")
-        H:Label({ Message = "Uses your fly speed. WASD cancels." })
+        H:Label({ Message = "Uses ur fly speed WASD cancels it" })
 
         local G = Box(Movement, "Travel", 12, 12, 12)
         Check(G, "tween", "Go to tornado with a key", false)
@@ -2067,7 +2087,7 @@ local function buildMenu()
             scanProbes()
             local n = 0
             for _ in pairs(tornadoes) do n = n + 1 end
-            say("Rescan done, found " .. n .. " tornado(es)")
+            say("rescan done found " .. n .. " tornado(es)")
         end
 
         local function attrs(inst)
@@ -2111,9 +2131,9 @@ local function buildMenu()
 
         local function printProbes(out)
             local hrp = character()
-            if not hrp then out("[Storm Tracker] Your character hasn't loaded, can't list probes") return nil end
+            if not hrp then out("[Storm Tracker] ur character hasnt loaded cant list probes") return nil end
             local list = myProbesSorted(hrp.Position)
-            out(string.format("[Storm Tracker] Found %d probe(s) for user %s", #list, myUserId))
+            out(string.format("[Storm Tracker] found %d probe(s) for user %s", #list, myUserId))
             for i, item in ipairs(list) do
                 out(string.format("  #%d %.0f m | %.0f, %.0f, %.0f", i, item.dist * STUD_M, item.pos.X, item.pos.Y, item.pos.Z))
             end
@@ -2126,7 +2146,7 @@ local function buildMenu()
 
         local function listProbes()
             local n = printProbes(print)
-            say(n and n .. " probe(s) listed in the console" or "Your character hasn't loaded yet")
+            say(n and n .. " probe(s) listed in the console" or "ur character hasnt loaded yet")
         end
 
         local function share(title, file, lines)
@@ -2134,7 +2154,7 @@ local function buildMenu()
             local path = Library.ConfigFolder .. "/" .. file
             local saved = pcall(writefile, path, text)
             local copied = pcall(setclipboard, text)
-            say(title .. " printed to the console" .. (copied and ", copied to clipboard" or "") .. (saved and " and saved to " .. path or ""), 8)
+            say(title .. " printed to the console" .. (copied and " n copied to clipboard" or "") .. (saved and " n saved to " .. path or ""), 8)
         end
 
         local function diagnostics()
@@ -2148,7 +2168,7 @@ local function buildMenu()
                 if not ok then out(name .. ": ERROR " .. tostring(err)) end
             end
 
-            out("[Storm Tracker] ===== Diagnostics (copy everything below) =====")
+            out("[Storm Tracker] ===== diagnostics (copy everything below) =====")
             section("script", function()
                 out("build: " .. log.build)
         out("offsets: " .. (offsetsVersion and "loaded for " .. offsetsVersion .. " | " .. offsetsState or "unavailable"))
@@ -2197,13 +2217,13 @@ local function buildMenu()
                 local match, x, y, z = positionThrough(offsets, chassis)
                 if type(x) ~= "number" then out("offsets check: not possible, no primitive pointer") return end
                 out(string.format("offsets check: %s (memory reads %.0f, %.0f, %.0f)",
-                    match and "OK" or "MISMATCH, don't use the movement tools", x, y, z))
+                    match and "OK" or "MISMATCH dont use the movement stuff", x, y, z))
                 local vx, vy, vz = readVec(memory_read("uintptr_t", chassis.Address + offsets.prim) + offsets.vel)
                 out(string.format("velocity read: %.1f, %.1f, %.1f", vx, vy, vz))
             end)
             section("gravity", function()
                 local g = readGravity()
-                out("gravity: " .. (gravityRejected and "doesn't match the game, not used" or g and tostring(g) or "unreadable"))
+                out("gravity: " .. (gravityRejected and "doesnt match the game not used" or g and tostring(g) or "unreadable"))
             end)
             section("tornadoes", function()
                 if not child(workspace, "storm_related", "storms") then out("storm_related.storms: missing") end
@@ -2213,8 +2233,8 @@ local function buildMenu()
                 if not child(workspace, "player_related", "probes") then out("player_related.probes: missing") end
                 printProbes(out)
             end)
-            out("[Storm Tracker] ===== End of diagnostics =====")
-            share("Diagnostics", "diagnostics.txt", lines)
+            out("[Storm Tracker] ===== end of diagnostics =====")
+            share("diagnostics", "diagnostics.txt", lines)
         end
 
         Box(Config, "Presets", 0, 0, 24):ConfigPanel({ Flag = "st_config" })
@@ -2318,4 +2338,4 @@ end)
 log.add(string.format("loaded, build %s, offsets: %s", log.build,
     offsetsVersion and (offsetsVersion .. " | " .. offsetsState) or "unavailable"))
 log.save(true)
-print("[Storm Tracker] Loaded. Press F1 to open the menu.")
+print("[Storm Tracker] loaded press F1 to open the menu")
